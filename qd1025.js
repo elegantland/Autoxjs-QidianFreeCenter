@@ -67,6 +67,7 @@
     var nickname = "";
     var isFirstGoComplete = true; // 标记是否为第一次点击“去完成”
     var isClickNewPage = false;   // 全局标记：当前是否正在进行会跳转页面的任务
+    var limitTaskDirectAdFailed = false; // 标记限时任务按钮是否已验证为非直开广告的引导/进度按钮
 
     auto.waitFor();
     var cmdIsDisplay = false;
@@ -538,32 +539,29 @@
         // 兑换成功后可能弹出“兑换成功/恭喜获得”弹窗，先处理弹窗
         clickIknown();
 
-        // 页面层级恢复：从“兑换子页”与“签到日历”双层彻底退回福利中心
-        // 第一层：退出兑换子页回到签到日历
-        l_verbose("退出兑换页面，返回签到日历...");
-        back();
-        sleep(800);
-        clickIknown();
+        // 统一检测是否已在福利中心（复用 enterFreeCenter 的极速特征判定与多重兜底）
+        let isAtFreeCenter = () => {
+            return wherePage() == "freecenter" || 
+                   !!textMatches(/完成任务得奖励|积分商城|本周收益|激励任务|.*连续签到.*/).findOnce() ||
+                   (textMatches(/完成任务得奖励|本周收益/).findOnce() != null);
+        };
 
-        // 第二层：退出签到日历回到福利中心
-        l_verbose("退出签到日历，返回福利中心...");
-        back();
-        sleep(1000);
-        clickIknown();
-
-        // 强校验兜底：只要当前页面不是福利中心，持续返回并确认
-        let backCount = 0;
-        while (wherePage() != "freecenter" && backCount < 4) {
-            let curWp = wherePage();
-            l_warn("当前仍偏离福利中心(当前:" + (curWp || "未知") + ")，补充执行返回 (" + (backCount + 1) + "/4)...");
+        // 逐级平滑回退，每次使用 waitUntil 动态等待回退动画，只要到位立即停手，严禁过度回退
+        for (let bStep = 0; bStep < 3; bStep++) {
+            if (isAtFreeCenter()) break;
+            l_verbose("正在退回福利中心 (" + (bStep + 1) + "/3)...");
             back();
-            sleep(1000);
+            sleep(600);
             clickIknown();
-            backCount++;
+            // 动态高频轮询等待 1.6 秒（每200ms一次），容忍页面渲染与动画
+            if (waitUntil(() => isAtFreeCenter(), 200, 8)) {
+                break;
+            }
         }
 
-        if (wherePage() != "freecenter") {
-            l_warn("返回福利中心失败，尝试通过导航重新进入福利中心");
+        // 若仍未到位，通过统一入口 enterFreeCenter 安全重新进入
+        if (!isAtFreeCenter()) {
+            l_warn("未能直接回退至福利中心，通过导航入口重新进入...");
             enterFreeCenter();
         } else {
             l_info("已成功确认回到福利中心");
@@ -718,6 +716,7 @@
         let isSlideTask = false;
         let has_slide_reset = false;
         let hasExitedToFree = false;
+        let hasClaimedReward = false;
 
         try {
             ad_main_loop: while (true) {
@@ -869,8 +868,9 @@
                     }
 
                     if (clicked) {
-                        l_verbose("等待 3.5 秒检测跳转状态...");
-                        sleep(3500);
+                        let waitMs = isWechatMiniGame ? 2000 : 3500;
+                        l_verbose("等待 " + (waitMs / 1000) + " 秒检测跳转状态...");
+                        sleep(waitMs);
 
                         let raw_pkg = currentPackage();
                         let wp_now = wherePage();
@@ -881,13 +881,12 @@
                         }
 
                         if (isWechatMiniGame && !hasReturnedHomeForWechat) {
-                            l_info("检测到去微信/小游戏任务，已等待3.5秒，继续等待1.5秒（满5秒）...");
-                            sleep(1500);
-                            l_info("已在微信/小游戏中停留5秒，立即执行返回桌面(home())防止起点/脚本被杀后台...");
+                            l_info("检测到去微信/小程序/小游戏任务，已停留满2秒，立即执行返回桌面(home())防止起点/脚本被杀后台...");
                             home();
                             sleep(500);
                             hasReturnedHomeForWechat = true;
-                            if (ad_clicknewpage > -1) ad_clicknewpage = Math.max(0, ad_clicknewpage - 5);
+                            let elapsed = waitMs / 1000;
+                            if (ad_clicknewpage > -1) ad_clicknewpage = Math.max(0, ad_clicknewpage - elapsed);
                         } else if (isTopJdTitle() && isPermDialog) {
                             hasClickedInAppAd = true;
                             l_log("检测到顶部【京东】标题栏且下方弹出打开App弹窗（阻断计时），执行 back() 关闭弹窗恢复浏览...");
@@ -946,12 +945,12 @@
                         let isWechat = curPkg == "com.tencent.mm" || safeGetAppName(curPkg).indexOf("微信") > -1;
                         if (isWechat) {
                             isWechatMiniGame = true;
-                            l_info("检测到已直接进入微信/小游戏：[" + safeGetAppName(curPkg) + "]，停留5秒后返回桌面防止被杀后台...");
-                            sleep(5000);
+                            l_info("检测到已直接进入微信/小程序/小游戏：[" + safeGetAppName(curPkg) + "]，停留2秒后返回桌面防止被杀后台...");
+                            sleep(2000);
                             home();
                             sleep(500);
                             hasReturnedHomeForWechat = true;
-                            ad_clicknewpage = 10;
+                            ad_clicknewpage = 13;
                             break;
                         } else {
                             l_info("检测到已直接进入外部应用/小游戏：[" + safeGetAppName(curPkg) + "]，按试玩跳转类广告处理");
@@ -1064,9 +1063,9 @@
                         let isWechatNow = curPkgNow == "com.tencent.mm" || safeGetAppName(curPkgNow).indexOf("微信") > -1;
                         if ((isWechatNow || isWechatMiniGame) && !hasReturnedHomeForWechat) {
                             if (isWechatNow) {
-                                l_info("检测到处于微信小游戏，等待5秒后返回桌面防止起点被杀后台...");
-                                sleep(5000);
-                                sec = Math.max(0, sec - 5);
+                                l_info("检测到处于微信小程序/小游戏，等待2秒后返回桌面防止起点被杀后台...");
+                                sleep(2000);
+                                sec = Math.max(0, sec - 2);
                             }
                             home();
                             sleep(500);
@@ -1222,10 +1221,16 @@
 
                     let n = 0, max_click_rounds = 6;
                     hasExitedToFree = false;
+                    hasClaimedReward = false;
+                    let checkExitAndReward = function() {
+                        let status = checkBackToFree(btn);
+                        if (status == 2) hasClaimedReward = true;
+                        return status > 0;
+                    };
 
                     while (n < max_click_rounds) {
                         n++;
-                        if (checkBackToFree(btn)) {
+                        if (checkExitAndReward()) {
                             hasExitedToFree = true;
                             break;
                         }
@@ -1242,7 +1247,7 @@
                         l_log("点击关闭X坐标 (" + fixedCloseXPos.x + ", " + fixedCloseXPos.y + ")");
                         click(fixedCloseXPos.x, fixedCloseXPos.y);
 
-                        if (waitUntil(() => checkBackToFree(btn), 300, 4)) {
+                        if (waitUntil(checkExitAndReward, 300, 4)) {
                             hasExitedToFree = true;
                             break;
                         }
@@ -1266,7 +1271,7 @@
                                 robustClick(confirmLeave);
                                 sleep(800);
                             }
-                            if (checkBackToFree(btn)) {
+                            if (checkExitAndReward()) {
                                 hasExitedToFree = true;
                                 break;
                             }
@@ -1292,12 +1297,12 @@
                     if (isExternalApp(curPkgOld)) {
                         let isWechat = curPkgOld == "com.tencent.mm" || safeGetAppName(curPkgOld).indexOf("微信") > -1;
                         if (isWechat) {
-                            l_info("检测到当前已处于微信小游戏：[" + safeGetAppName(curPkgOld) + "]，试玩5秒后返回桌面防止被杀后台...");
-                            sleep(5000);
+                            l_info("检测到当前已处于微信小程序/小游戏：[" + safeGetAppName(curPkgOld) + "]，试玩2秒后返回桌面防止被杀后台...");
+                            sleep(2000);
                             home();
                             sleep(500);
-                            l_info("已返回桌面，继续在后台静默等待剩余 10 秒...");
-                            sleep(10000);
+                            l_info("已返回桌面，继续在后台静默等待剩余 13 秒...");
+                            sleep(13000);
                         } else {
                             l_info("检测到当前已处于外部应用/小游戏：[" + safeGetAppName(curPkgOld) + "]，按跳转试玩处理，试玩 15 秒后切回起点");
                             sleep(15000);
@@ -1404,13 +1409,18 @@
                             break;
                         }
                         sleep(1000);
-                    } while (!btn.parent());
+                    } while (!(btn && btn.parent()) && wherePage() != "freecenter");
                 }
                 if (ad_raw == -1 && ad_clicknewpage == -1) ad_raw = 0;
                 break ad_main_loop;
             }
             if (ad_raw == -1 && ad_clicknewpage == -1) ad_raw = 0;
-            if (!hasExitedToFree) clickIknown();
+            if (hasExitedToFree && !hasClaimedReward) {
+                // 已回到福利中心但尚未捕获到领奖弹窗时，短暂轮询等待延迟弹窗并完成统计
+                hasClaimedReward = waitUntil(() => !!clickIknown(), 250, 6);
+            } else if (!hasClaimedReward) {
+                if (clickIknown()) hasClaimedReward = true;
+            }
         } finally {
             isClickNewPage = false;
             debugDelay = 1;
@@ -1684,20 +1694,21 @@
         return scrolled;
     }
 
-    function getTextOfView(v, e, depth) {
-        if (v.equals(e)) return "";
+    function getTextOfView(v, e, depth, includeDesc) {
+        if (!v || (e && v.equals(e))) return "";
         depth = depth || 0;
-        if (depth > 15) return ""; 
+        if (depth > 15) return "";
 
-        if (v.className() == "android.widget.TextView") {
-            let txt = v.text();
-            if (txt != "") return txt;
-        }
+        let cls = (v.className() || "").toString();
         let v1 = v.children();
+        if (cls == "android.widget.TextView" || (includeDesc && v1.length == 0)) {
+            let txt = v.text() || (includeDesc ? v.desc() : "");
+            if (txt && txt != "") return txt;
+        }
         if (v1.length > 0) {
             let t = [];
             for (let i = 0; i < v1.length; i++) {
-                let t1 = getTextOfView(v1[i], e, depth + 1);
+                let t1 = getTextOfView(v1[i], e, depth + 1, includeDesc);
                 if (t1 != "") t.push(t1);
             }
             return t.join("\n");
@@ -1721,12 +1732,15 @@
         return false;
     }
 
-    function getDescriptionOnLeft(b) {
+    function getDescriptionOnLeft(b, includeDesc) {
         let curr = b;
+        let btnBounds = b ? b.bounds() : null;
         for (let depth = 0; depth < 4; depth++) {
             if (!curr) break;
             let p = curr.parent();
-            if (!p || p.className().endsWith("RecyclerView") || p.className().endsWith("ListView")) break;
+            let pCls = p ? (p.className() || "").toString() : "";
+            if (!p || pCls.endsWith("RecyclerView") || pCls.endsWith("ListView") || pCls.endsWith("ScrollView") || pCls.endsWith("WebView")) break;
+            if (p.bounds().height() > device.height * 0.4) break;
             
             let j = curr.indexInParent();
             let t = curr.bounds().top;
@@ -1734,9 +1748,14 @@
             let r = [];
             
             for (let i = 0; i < c.length; i++) {
-                if (c[i] && i != j && Math.abs(c[i].bounds().top - t) < 200) {
-                    let t1 = getTextOfView(c[i]);
-                    if (t1 != "") r.push(t1);
+                if (c[i] && i != j) {
+                    let cb = c[i].bounds();
+                    let nearTop = Math.abs(cb.top - t) < 220;
+                    let nearCenter = btnBounds && Math.abs(cb.centerY() - btnBounds.centerY()) < 220;
+                    if (nearTop || nearCenter) {
+                        let t1 = getTextOfView(c[i], b, 0, includeDesc);
+                        if (t1 != "") r.push(t1);
+                    }
                 }
             }
             if (r.length > 0) return r.join("\n");
@@ -1754,11 +1773,21 @@
         return condFn();
     }
 
+    function isInAdOrExternal() {
+        let cp = currentPackage();
+        if (cp != qidianPackageName) return true;
+        let ca = currentActivity() || "";
+        if (ca.indexOf("Rewardvideo") > -1 || ca.indexOf("RewardVideo") > -1 || ca.indexOf("AdActivity") > -1) return true;
+        let wp = wherePage();
+        return wp == "adframe" || wp == "internal_web" || wp == "browser" || wp == "isNotQidain";
+    }
+
     function checkBackToFree(btn) {
-        if (clickIknown()) return true;
-        if (btn && btn.parent()) return true;
-        if (wherePage() == "freecenter") return true;
-        return false;
+        if (clickIknown()) return 2; // 2: 已捕获并处理领奖弹窗
+        if (isInAdOrExternal()) return 0;
+        if (wherePage() == "freecenter") return 1; // 1: 已回到福利中心但暂未出现领奖弹窗
+        if (btn && refreshView(btn) && textMatches(/^\s*(去完成|看视频|去阅读|领奖励|已领取|已领完)\s*$/).findOnce()) return 1;
+        return 0;
     }
 
     function closeWebIfOpen() {
@@ -1792,9 +1821,16 @@
     }
 
     function getCardContext(btn) {
-        let p = btn ? btn.parent() : null;
-        let s = p ? getTextOfView(p) : "";
-        if (!s || s.length < 2) s = getDescriptionOnLeft(btn);
+        if (!btn) return "";
+        let p = btn.parent();
+        let btnText = (btn.text() || btn.desc() || "").trim();
+        let s = "";
+        if (p && p.bounds().height() <= device.height * 0.35) {
+            s = getTextOfView(p, btn, 0, true);
+        }
+        if (!s || s.trim() == btnText || s.trim().length < 2) {
+            s = getDescriptionOnLeft(btn, true);
+        }
         return s;
     }
 
@@ -1802,9 +1838,232 @@
         if (!btn) return 0;
         let s = getCardContext(btn);
         if (/充值|更新提醒|分享/.test(s)) return 0;
-        if (/广告|限时|加点/.test(s)) return 1;
+        if (limitTaskDirectAdFailed && /限时|加点/.test(s)) return 0;
+        if (/广告|限时|加点|看视频/.test(s)) return 1;
+        if ((btn.text() || "").trim() == "看视频") return 1;
         if (s.indexOf("市场") > -1) return 2;
         return 0;
+    }
+
+    var LIMIT_TITLE_RE = /^[\s\S]*(加点|【限时】|[【\[]?限时[】\]]?[\s\S]*(任务|广告|阅读|章节卡))[\s\S]*$/;
+    var LIMIT_ACTIVE_BTN_RE = /^(去完成|去阅读|看视频|看广告|去观看|立即观看|领奖励|领取)$/;
+    var LIMIT_DONE_BTN_RE = /^(已领完|已领取|已完成|今日已完成|今日福利已领完|明日再来|明日可继续)$/;
+    var LIMIT_BTN_MATCH_RE = /^\s*(去完成|去阅读|看视频|看广告|去观看|立即观看|领奖励|领取|已领完|已领取|已完成|今日已完成|今日福利已领完|明日再来|明日可继续)\s*$/;
+    var LIMIT_DONE_TEXT_RE = /今日福利已领完|已领完|明日可继续|今日已完成|明日再来/;
+    var LIMIT_EXCLUDE_TEXT_RE = /送限时称号|人脉吓到|检查【限时|获得加点|加点成功|恭喜获得/;
+
+    function isValidQidianNode(node) {
+        if (!node) return false;
+        try {
+            let pkg = node.packageName();
+            if (pkg && pkg != qidianPackageName) return false;
+            let b = node.bounds();
+            if (!b || b.width() <= 0 || b.height() <= 0) return false;
+            let txt = (node.text() || node.desc() || "").trim();
+            if (!txt || LIMIT_EXCLUDE_TEXT_RE.test(txt)) return false;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function collectQidianBtnNodes(re) {
+        let out = [];
+        let seen = {};
+        let pushCol = function(col) {
+            if (!col) return;
+            for (let i = 0; i < col.length; i++) {
+                let n = col[i];
+                if (!n) continue;
+                try {
+                    let pkg = n.packageName();
+                    if (pkg && pkg != qidianPackageName) continue;
+                    let b = n.bounds();
+                    if (!b || b.width() <= 0 || b.height() <= 0) continue;
+                    let key = b.left + "," + b.top + "," + b.right + "," + b.bottom;
+                    if (seen[key]) continue;
+                    seen[key] = true;
+                    out.push(n);
+                } catch (e) {}
+            }
+        };
+        try { pushCol(textMatches(re).find()); } catch (e) {}
+        try { pushCol(descMatches(re).find()); } catch (e) {}
+        return out;
+    }
+
+    function findLimitTaskByOCR() {
+        if (typeof cappad !== "function") return { found: false };
+        let res = [];
+        try {
+            res = cappad([0, SCREEN.h10, device.width, device.height - SCREEN.h10]) || [];
+        } catch (e) {
+            return { found: false };
+        }
+        let titleItem = null;
+        let bestScore = -1;
+        for (let i = 0; i < res.length; i++) {
+            let txt = (res[i].text || "").replace(/\s+/g, "");
+            if (!txt || LIMIT_EXCLUDE_TEXT_RE.test(txt)) continue;
+            if (!LIMIT_TITLE_RE.test(txt)) continue;
+            let score = (txt.indexOf("加点") > -1 ? 2 : 0) + (txt.indexOf("限时") > -1 ? 1 : 0);
+            if (score > bestScore) {
+                bestScore = score;
+                titleItem = res[i];
+            }
+        }
+        if (!titleItem) return { found: false };
+
+        let lb = titleItem.bounds;
+        let tolUp = Math.round(device.height * 0.045);
+        let tolDown = Math.round(device.height * 0.09);
+        let bestBtn = null, bestDist = 1e9, isDoneBtn = false;
+        let bandTexts = [];
+
+        for (let i = 0; i < res.length; i++) {
+            let clean = (res[i].text || "").replace(/\s+/g, "");
+            let b = res[i].bounds;
+            if (!clean || !b) continue;
+            if (b.centerY() >= lb.top - tolUp && b.centerY() <= lb.bottom + tolDown) {
+                bandTexts.push(clean);
+                if (b.centerX() > device.width * 0.45) {
+                    let isActive = LIMIT_ACTIVE_BTN_RE.test(clean);
+                    let isDone = LIMIT_DONE_BTN_RE.test(clean);
+                    if (isActive || isDone) {
+                        let dist = Math.abs(b.centerY() - lb.centerY());
+                        if (dist < bestDist) {
+                            bestDist = dist;
+                            bestBtn = { text: clean, bounds: b };
+                            isDoneBtn = isDone;
+                        }
+                    }
+                }
+            }
+        }
+        let cardText = bandTexts.join(" ");
+        if (bestBtn && !isDoneBtn) {
+            return {
+                found: true,
+                source: "ocr",
+                limitNode: null,
+                actionBtn: null,
+                clickPoint: { x: bestBtn.bounds.centerX(), y: bestBtn.bounds.centerY() },
+                btnText: bestBtn.text,
+                cardText: cardText,
+                isDone: false
+            };
+        }
+        if (isDoneBtn || LIMIT_DONE_TEXT_RE.test(cardText)) {
+            return { found: true, source: "ocr", limitNode: null, actionBtn: null, btnText: "", cardText: cardText, isDone: true };
+        }
+        return { found: false };
+    }
+
+    function findLimitTaskInfo(allowOcrFallback) {
+        let candidates = [];
+        let seen = {};
+        let pushNodes = function(col) {
+            if (!col) return;
+            for (let i = 0; i < col.length; i++) {
+                let n = col[i];
+                if (!isValidQidianNode(n)) continue;
+                let b = n.bounds();
+                let key = b.left + "," + b.top + "," + b.right + "," + b.bottom;
+                if (seen[key]) continue;
+                seen[key] = true;
+                candidates.push(n);
+            }
+        };
+        try { pushNodes(textMatches(LIMIT_TITLE_RE).find()); } catch (e) {}
+        try { pushNodes(descMatches(LIMIT_TITLE_RE).find()); } catch (e) {}
+
+        candidates.sort((a, b) => {
+            let ta = (a.text() || a.desc() || "");
+            let tb = (b.text() || b.desc() || "");
+            let sa = (ta.indexOf("加点") > -1 ? 2 : 0) + (ta.indexOf("限时") > -1 ? 1 : 0);
+            let sb = (tb.indexOf("加点") > -1 ? 2 : 0) + (tb.indexOf("限时") > -1 ? 1 : 0);
+            if (sb != sa) return sb - sa;
+            return a.bounds().top - b.bounds().top;
+        });
+
+        if (candidates.length > 0) {
+            let allBtns = collectQidianBtnNodes(LIMIT_BTN_MATCH_RE);
+            let tolUp = Math.round(device.height * 0.045);
+            let tolDown = Math.round(device.height * 0.09);
+
+            for (let ci = 0; ci < candidates.length; ci++) {
+                let limitNode = candidates[ci];
+                let lb = limitNode.bounds();
+                let bestBtn = null, bestDist = 1e9, bestBtnText = "", bestIsDone = false;
+
+                for (let bi = 0; bi < allBtns.length; bi++) {
+                    let btn = allBtns[bi];
+                    let bb = btn.bounds();
+                    if (bb.centerX() <= device.width * 0.45) continue;
+                    if (bb.centerY() < lb.top - tolUp || bb.centerY() > lb.bottom + tolDown) continue;
+                    let dist = Math.abs(bb.centerY() - lb.centerY());
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        bestBtn = btn;
+                        bestBtnText = (btn.text() || btn.desc() || "").trim();
+                        bestIsDone = LIMIT_DONE_BTN_RE.test(bestBtnText);
+                    }
+                }
+
+                // 仅提取当前任务行所在高度范围内的文本，防止跨行误读“激励任务”的“已领取”
+                let bandTop = Math.max(0, (bestBtn ? Math.min(lb.top, bestBtn.bounds().top) : lb.top) - 20);
+                let bandBottom = Math.min(device.height, (bestBtn ? Math.max(lb.bottom, bestBtn.bounds().bottom) : lb.bottom) + Math.round(device.height * 0.04));
+                let rowTexts = [];
+                try {
+                    let rowNodes = boundsInside(0, Math.max(0, bandTop - 25), device.width, Math.min(device.height, bandBottom + 25)).find();
+                    for (let ri = 0; ri < rowNodes.length; ri++) {
+                        let rn = rowNodes[ri];
+                        let rPkg = rn.packageName();
+                        if (rPkg && rPkg != qidianPackageName) continue;
+                        let rb = rn.bounds();
+                        if (rb.centerY() < bandTop || rb.centerY() > bandBottom) continue;
+                        let rt = (rn.text() || rn.desc() || "").trim();
+                        if (rt) rowTexts.push(rt);
+                    }
+                } catch (e) {}
+                if (rowTexts.length == 0) {
+                    let selfTxt = (limitNode.text() || limitNode.desc() || "").trim();
+                    if (selfTxt) rowTexts.push(selfTxt);
+                    if (bestBtnText) rowTexts.push(bestBtnText);
+                }
+                let cardText = rowTexts.join(" ");
+
+                if (bestBtn && !bestIsDone) {
+                    return {
+                        found: true,
+                        source: "a11y",
+                        limitNode: limitNode,
+                        actionBtn: bestBtn,
+                        clickPoint: { x: bestBtn.bounds().centerX(), y: bestBtn.bounds().centerY() },
+                        btnText: bestBtnText,
+                        cardText: cardText,
+                        isDone: false
+                    };
+                }
+                if (bestIsDone || LIMIT_DONE_TEXT_RE.test(cardText)) {
+                    return {
+                        found: true,
+                        source: "a11y",
+                        limitNode: limitNode,
+                        actionBtn: null,
+                        clickPoint: null,
+                        btnText: bestBtnText,
+                        cardText: cardText,
+                        isDone: true
+                    };
+                }
+            }
+        }
+
+        if (allowOcrFallback) {
+            return findLimitTaskByOCR();
+        }
+        return { found: false };
     }
 
     // 统一封装：观看视频广告及识别失败时的自动重试
@@ -1816,9 +2075,13 @@
             l_warn((isLimit ? "限时" : "") + "广告识别未完成，第" + retry + "次重试：关闭广告重新进入...");
             ensureBackToFreeCenter(1000, 1);
             sleep(500);
-            let reBtn = null;
+            let reBtn = null, reClickPoint = null;
             if (isLimit) {
-                reBtn = text(btnText).findOne(1000);
+                let reInfo = findLimitTaskInfo(true);
+                if (reInfo && reInfo.found && !reInfo.isDone) {
+                    reBtn = reInfo.actionBtn;
+                    reClickPoint = reInfo.clickPoint;
+                }
             } else {
                 let reBtns = text(btnText).find();
                 for (let i = 0; i < reBtns.length; i++) {
@@ -1829,6 +2092,10 @@
                 robustClick(reBtn);
                 sleep(1000);
                 video_look(reBtn, isLimit);
+            } else if (reClickPoint) {
+                press(reClickPoint.x, reClickPoint.y, 120);
+                sleep(1000);
+                video_look(null, isLimit);
             } else {
                 l_error("重试失败：未找到任务按钮");
                 break;
@@ -2005,103 +2272,142 @@
         // ==================== 1. 优先检查【限时加点】任务 ====================
         l_log("检查【限时加点】任务...");
         let limitTaskLoop = 0, maxLimitLoops = 12;
+        let scrolledForLimit = false;
 
         while (limitTaskLoop < maxLimitLoops) {
             limitTaskLoop++;
             let checkStartTime = new Date().getTime();
-            let limitNode = textContains("加点").findOnce();
+
+            if (limitTaskLoop == 1) {
+                // 等待任务列表异步渲染完成（最多 1.5 秒，过滤脚本控制台自身文字）
+                waitUntil(() => {
+                    let tNodes = textMatches(LIMIT_TITLE_RE).find();
+                    for (let i = 0; i < tNodes.length; i++) {
+                        if (isValidQidianNode(tNodes[i])) return true;
+                    }
+                    let bNodes = textMatches(/^\s*(去完成|看视频|去阅读|领奖励|已领取)\s*$/).find();
+                    for (let i = 0; i < bNodes.length; i++) {
+                        let p = bNodes[i].packageName();
+                        if (!p || p == qidianPackageName) return true;
+                    }
+                    return false;
+                }, 300, 5);
+            }
+
+            let limitInfo = findLimitTaskInfo(true);
+            if (!limitInfo.found && limitTaskLoop == 1) {
+                // 若首屏未露出，向下轻滑一屏查找一次
+                l_verbose("首屏未检测到【限时加点】任务，向下滑动查找一次...");
+                swipe(device.width / 2, device.height * 0.78, device.width / 2, device.height * 0.30, 450);
+                sleep(700);
+                scrolledForLimit = true;
+                limitInfo = findLimitTaskInfo(true);
+            }
+
             let checkElapsed = new Date().getTime() - checkStartTime;
 
-            if (!limitNode) {
+            if (!limitInfo.found) {
+                if (scrolledForLimit) {
+                    swipe(device.width / 2, device.height * 0.30, device.width / 2, device.height * 0.85, 450);
+                    sleep(500);
+                    scrolledForLimit = false;
+                }
                 l_info(limitTaskLoop == 1
                     ? "当前无【限时加点】任务，继续后续流程 (检测耗时: " + checkElapsed + "ms)"
                     : "【限时加点】任务已全部完成或消失 (检测耗时: " + checkElapsed + "ms)");
                 break;
             }
 
-            // 向上追溯至卡片容器
-            let cardItem = limitNode;
-            while (cardItem && cardItem.parent()) {
-                let p = cardItem.parent();
-                let pCls = (p.className() || "").toString();
-                if (pCls.endsWith("RecyclerView") || pCls.endsWith("ListView") || pCls.endsWith("ScrollView") || pCls.endsWith("ViewPager")) {
-                    break;
-                }
-                cardItem = p;
-            }
-
-            // 内存极速遍历卡片内部所有文本与按钮
-            let cardTexts = [], limitActionBtn = null;
-            (function walk(node, depth) {
-                if (!node || depth > 6) return;
-                try {
-                    let txt = node.text();
-                    if (txt) {
-                        cardTexts.push(txt);
-                        if (!limitActionBtn && /^(去完成|去阅读|看视频|看广告)$/.test(txt)) limitActionBtn = node;
-                    }
-                    let desc = node.desc();
-                    if (desc) cardTexts.push(desc);
-                    let kids = node.children();
-                    if (kids) for (let k = 0; k < kids.length; k++) walk(kids[k], depth + 1);
-                } catch (e) {}
-            })(cardItem, 0);
-            let cardText = cardTexts.join(" ");
-
-            if (/今日福利已领完|已领完|明日可继续|已领取|今日已完成|已完成|明日再来/.test(cardText)) {
-                l_info("【限时加点】检测到已领完状态（今日福利已领完/已完成），退出限时任务阶段 (耗时: " + (new Date().getTime() - checkStartTime) + "ms)");
+            if (limitInfo.isDone) {
+                l_info("【限时加点】检测到已领完状态，退出限时任务阶段 (耗时: " + checkElapsed + "ms)");
                 break;
             }
 
-            if (!limitActionBtn) {
-                l_info("当前【限时加点】卡片无未完成的操作按钮，退出限时流程 (耗时: " + (new Date().getTime() - checkStartTime) + "ms)");
+            let limitActionBtn = limitInfo.actionBtn;
+            let limitClickPoint = limitInfo.clickPoint;
+            let limitBtnText = limitInfo.btnText || "";
+            let cardText = limitInfo.cardText || "";
+
+            if (!limitActionBtn && !limitClickPoint) {
+                l_info("当前【限时加点】卡片无未完成的操作按钮，退出限时流程 (耗时: " + checkElapsed + "ms)");
                 break;
             }
 
-            let limitBtnText = limitActionBtn.text() || "";
+            // 识别是否为领奖按钮（如完成3个广告任务后的领奖励/领取）
+            if (/^(领奖励|领取)$/.test(limitBtnText)) {
+                l_info("检测到【限时加点】可领取奖励，点击：" + limitBtnText);
+                if (limitActionBtn) robustClick(limitActionBtn);
+                else press(limitClickPoint.x, limitClickPoint.y, 120);
+                waitUntil(() => !!clickIknown(), 300, 4);
+                sleep(400);
+                continue;
+            }
+
             let isReadType = limitBtnText == "去阅读" || (cardText.indexOf("阅读") > -1 && cardText.indexOf("广告") == -1);
-
-            l_info("执行第 " + limitTaskLoop + " 轮【限时加点】，类型：" + (isReadType ? ("阅读 (" + readDurationSeconds + "秒)") : "广告视频") + "，按钮：" + limitBtnText);
-
-            freeCenterScrolled = scrollShowButton(freeCenterScrolled, limitActionBtn);
-            limitActionBtn = refreshView(limitActionBtn);
+            l_info("执行第 " + limitTaskLoop + " 轮【限时加点】(" + limitInfo.source + ")，类型：" + (isReadType ? ("阅读 (" + readDurationSeconds + "秒)") : "广告视频") + "，按钮：" + limitBtnText);
 
             if (limitActionBtn) {
-                if (isReadType) {
-                    robustClick(limitActionBtn);
-                    sleep(2000);
-                    let wp = wherePage();
-                    if (wp == "index") {
-                        l_info("跳转到了主页/书架，识别书籍《" + targetBookName + "》");
-                        let book = text(targetBookName).findOne(2000);
-                        if (book) {
-                            l_log("找到《" + targetBookName + "》，开始阅读 " + readDurationSeconds + " 秒");
-                            robustClick(book);
-                            sleep(1000);
-                        } else {
-                            l_warn("未在主页找到《" + targetBookName + "》，默认随机翻阅");
-                        }
-                        read_book(readDurationSeconds / 60);
-                        returnToFreeCenterFromReading();
-                    } else if (wp == "read") {
-                        l_info("已直接进入阅读界面，开始阅读 " + readDurationSeconds + " 秒");
-                        read_book(readDurationSeconds / 60);
-                        returnToFreeCenterFromReading();
-                    } else {
-                        l_warn("点击去阅读后未检测到阅读界面(当前页面:" + (wp || "未知") + ")，立即放弃并退出限时流程");
-                        if (wherePage() != "freecenter") enterFreeCenter();
-                        break;
+                let ab = limitActionBtn.bounds();
+                if (ab.top <= device.height * 0.10 || ab.bottom >= device.height * 0.90) {
+                    freeCenterScrolled = scrollShowButton(freeCenterScrolled, limitActionBtn);
+                    let refreshed = refreshView(limitActionBtn);
+                    if (refreshed) {
+                        limitActionBtn = refreshed;
+                        limitClickPoint = { x: refreshed.bounds().centerX(), y: refreshed.bounds().centerY() };
                     }
-                } else {
-                    robustClick(limitActionBtn);
-                    sleep(1200);
-                    if (wherePage() == "freecenter" && !textMatches(/跳过|观看视频|后看广告|秒后获取奖励|点击后看|恭喜你已获得奖励/).findOnce()) {
-                        l_warn("点击【限时加点】按钮后未检测到广告启动（可能是非任务按钮或已失效），立即退出限时流程");
-                        break;
-                    }
-                    watchAdWithRetry(limitActionBtn, limitBtnText, true, 1);
                 }
             }
+
+            let tapLimitAction = function() {
+                if (limitActionBtn) return robustClick(limitActionBtn);
+                if (limitClickPoint) {
+                    press(limitClickPoint.x, limitClickPoint.y, 120);
+                    return true;
+                }
+                return false;
+            };
+
+            if (isReadType) {
+                tapLimitAction();
+                sleep(2000);
+                let wp = wherePage();
+                if (wp == "index") {
+                    l_info("跳转到了主页/书架，识别书籍《" + targetBookName + "》");
+                    let book = text(targetBookName).findOne(2000);
+                    if (book) {
+                        l_log("找到《" + targetBookName + "》，开始阅读 " + readDurationSeconds + " 秒");
+                        robustClick(book);
+                        sleep(1000);
+                    } else {
+                        l_warn("未在主页找到《" + targetBookName + "》，默认随机翻阅");
+                    }
+                    read_book(readDurationSeconds / 60);
+                    returnToFreeCenterFromReading();
+                } else if (wp == "read") {
+                    l_info("已直接进入阅读界面，开始阅读 " + readDurationSeconds + " 秒");
+                    read_book(readDurationSeconds / 60);
+                    returnToFreeCenterFromReading();
+                } else {
+                    l_warn("点击去阅读后未检测到阅读界面(当前页面:" + (wp || "未知") + ")，立即放弃并退出限时流程");
+                    if (wherePage() != "freecenter") enterFreeCenter();
+                    break;
+                }
+            } else {
+                tapLimitAction();
+                let adStarted = waitUntil(() => {
+                    return currentPackage() != qidianPackageName ||
+                           wherePage() != "freecenter" ||
+                           !!textMatches(/跳过|观看视频|后看广告|秒后获取奖励|点击后看|恭喜你已获得奖励/).findOnce();
+                }, 300, 10);
+
+                if (!adStarted) {
+                    limitTaskDirectAdFailed = true;
+                    l_warn("点击【限时加点】按钮后未检测到直接启动广告（可能为引导/进度型任务），交由后续常规广告流程执行");
+                    break;
+                }
+                watchAdWithRetry(limitActionBtn, limitBtnText, true, 1);
+            }
+
             sleep(400);
             if (freeCenterScrolled > 0) {
                 freeCenterScrolled = scrollShowButton(freeCenterScrolled, 0);
@@ -2109,6 +2415,10 @@
             }
         }
         l_info("【限时加点】所有轮次处理完毕");
+        if (scrolledForLimit && !textMatches(/.*(本周收益|积分商城).*/).findOnce()) {
+            swipe(device.width / 2, device.height * 0.30, device.width / 2, device.height * 0.85, 450);
+            sleep(400);
+        }
         freeCenterScrolled = scrollShowButton(freeCenterScrolled, 0);
         l_log(longdash);
         sleep(1000);
@@ -2234,8 +2544,15 @@
             }
         }
 
+        if (!textMatches(/本周收益|积分商城/).findOnce()) {
+            for (let up = 0; up < 2 && !textMatches(/本周收益|积分商城/).findOnce(); up++) {
+                swipe(device.width / 2, device.height * 0.30, device.width / 2, device.height * 0.85, 450);
+                sleep(500);
+            }
+        }
+
         l_log("有无可领");
-        let bonusBtns = textMatches(/领奖励|领积分/).find();
+        let bonusBtns = textMatches(/^\s*(领奖励|领积分|领取)\s*$/).find();
         let bonusNum = 0;
         for (let i = 0; i < bonusBtns.length; i++) {
             let btn = bonusBtns[i];
